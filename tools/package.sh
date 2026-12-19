@@ -57,7 +57,7 @@ cp -f "$OUT_DIR/$OUT_BASE.ipa" "$OUT_DIR/LiquidGlassHelper-1.0.4.ipa" 2>/dev/nul
 set +e
 if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
   HDR=$(git config --get http.https://github.com/.extraheader 2>/dev/null || true) || HDR=""
-  TOK=$(printf '%s' "$HDR" | sed 's/.*Basic //' | base64 -d 2>/dev/null | cut -d: -f2-)
+  TOK=$(printf '%s' "$HDR" | sed 's/.*[Bb]asic //' | base64 -d 2>/dev/null | cut -d: -f2-)
   if [[ -n "$TOK" ]]; then
     RID=$(curl -s -H "Authorization: Bearer $TOK" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v1.0.4" | sed -n 's/.*"id": \([0-9]*\).*/\1/p' | head -1)
     [[ -n "$RID" ]] && curl -s -X DELETE -H "Authorization: Bearer $TOK" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$RID" || true
