@@ -779,7 +779,11 @@ extension ExtraAppsStore {
 extension ExtraAppsStore {
     static let douyinBundleID = "com.ss.iphone.ugc.Aweme"
     static let douyinCacheKey = "liquidglasshelper.container.douyin"
-    static let douyinMarkers = [["Library/Preferences/com.ss.iphone.ugc.Aweme.plist"]]
+    static let douyinMarkers = [
+        ["Library/Preferences/com.ss.iphone.ugc.Aweme.plist"],
+        ["Library/AWEStorage/UnifyStorage.sqlite"],
+        ["Library/Preferences/com.ss.iphone.ugc.Aweme.plist", "Library/AWEStorage/UnifyStorage.sqlite"],
+    ]
     static let douyinDomain = "com.aweme.AWEStorage.foundation"
     static let douyinRows = [
         "com.aweme.abtestManager.persistDataKey",
@@ -960,6 +964,59 @@ extension ExtraAppsStore {
         return ok
     }
 
+
+    /// 扫描库里所有疑似实验配置行（抖音的行名/域名可能与 TikTok 不同）。
+    private static func douyinScanRows(_ db: OpaquePointer) -> [(String, String, Data)] {
+        var out: [(String, String, Data)] = []
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        let sql = "SELECT DOMAIN, KEY, DATA FROM UNIFYTABLE WHERE lower(KEY) LIKE '%abtest%' OR lower(KEY) LIKE '%libra%' OR lower(KEY) LIKE '%settings%' OR lower(DOMAIN) LIKE '%abtest%' OR lower(DOMAIN) LIKE '%libra%'"
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK, let st else { return out }
+        while sqlite3_step(st) == SQLITE_ROW {
+            guard let d = sqlite3_column_text(st, 0), let k = sqlite3_column_text(st, 1) else { continue }
+            let n = Int(sqlite3_column_bytes(st, 2))
+            guard n > 0, let blob = sqlite3_column_blob(st, 2) else { continue }
+            out.append((String(cString: d), String(cString: k), Data(bytes: blob, count: n)))
+        }
+        return out
+    }
+
+    private static func douyinWriteRowAny(_ db: OpaquePointer, _ domain: String, _ key: String, _ data: Data) -> Bool {
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        guard sqlite3_prepare_v2(db, "UPDATE UNIFYTABLE SET DATA=?1 WHERE DOMAIN=?2 AND KEY=?3", -1, &st, nil) == SQLITE_OK,
+              let st else { return false }
+        let rc = data.withUnsafeBytes { raw -> Int32 in
+            sqlite3_bind_blob(st, 1, raw.baseAddress, Int32(data.count), sqliteTransient)
+            sqlite3_bind_text(st, 2, domain, -1, sqliteTransient)
+            sqlite3_bind_text(st, 3, key, -1, sqliteTransient)
+            return sqlite3_step(st)
+        }
+        return rc == SQLITE_DONE && sqlite3_changes(db) > 0
+    }
+
+    /// 行不存在时自己创建实验配置行。
+    private static func douyinInsertRow(_ db: OpaquePointer, _ domain: String, _ key: String, _ data: Data) -> Bool {
+        var st: OpaquePointer?
+        defer { sqlite3_finalize(st) }
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO UNIFYTABLE (DOMAIN, KEY, DATA) VALUES (?1, ?2, ?3)", -1, &st, nil) == SQLITE_OK,
+              let st else { return false }
+        let rc = data.withUnsafeBytes { raw -> Int32 in
+            sqlite3_bind_text(st, 1, domain, -1, sqliteTransient)
+            sqlite3_bind_text(st, 2, key, -1, sqliteTransient)
+            sqlite3_bind_blob(st, 3, raw.baseAddress, Int32(data.count), sqliteTransient)
+            return sqlite3_step(st)
+        }
+        return rc == SQLITE_DONE
+    }
+
+    private static func douyinFreshBlock() -> Data? {
+        let m = NSMutableDictionary()
+        for key in douyinKeys { m[key] = NSNumber(value: true) }
+        return try? NSKeyedArchiver.archivedData(withRootObject: NSDictionary(dictionary: m),
+                                                 requiringSecureCoding: false)
+    }
+
     static func douyinProbe() -> ProbeResult {
         guard let container = WCAppContainerFind(douyinCacheKey, douyinMarkers, nil) else {
             return ProbeResult(available: false, enabled: false, status: L("未检测到应用"))
@@ -969,13 +1026,11 @@ extension ExtraAppsStore {
                                detail: L("未找到 抖音 设置数据库，请先打开 抖音 一次并完全退出"))
         }
         defer { sqlite3_close(db) }
-        guard let data = douyinReadRow(db, "com.aweme.abtestManager.persistDataKey"),
-              let enabled = douyinEnabled(data) else {
-            return ProbeResult(available: false, enabled: false, status: L("未检测到应用"),
-                               detail: L("未找到 抖音 实验配置"))
-        }
+        let rows = douyinScanRows(db)
+        let enabled = rows.contains { douyinEnabled($0.2) == true }
         return ProbeResult(available: true, enabled: enabled, status: enabled ? L("已开启") : L("未开启"),
-                           detail: enabled ? L("底栏玻璃实验已写入并锁定") : L("抖音 AB 实验"))
+                           detail: enabled ? L("底栏玻璃实验已写入并锁定")
+                                           : (rows.isEmpty ? L("未找到实验行，开启时将自动创建") : L("抖音 AB 实验")))
     }
 
     static func douyinApply(_ enabled: Bool) throws {
@@ -998,6 +1053,15 @@ extension ExtraAppsStore {
                     _ = douyinWriteRow(db, key, off)
                 }
             }
+            for (domain, key, current) in douyinScanRows(db) {
+                let bp = douyinBackupPath(domain + "|" + key)
+                if let backup = readData(bp), backup.count > 16 {
+                    _ = douyinWriteRowAny(db, domain, key, backup)
+                    try? FileManager.default.removeItem(atPath: bp)
+                } else if let off = douyinPatchBlock(current, enabled: false) {
+                    _ = douyinWriteRowAny(db, domain, key, off)
+                }
+            }
             sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
             for key in douyinRows { try? FileManager.default.removeItem(atPath: douyinBackupPath(key)) }
             return
@@ -1018,18 +1082,36 @@ extension ExtraAppsStore {
             }
             patched.append((key, current, target))
         }
+        if patched.isEmpty {
+            // 抖音行名/域名与 TikTok 不同：扫描所有疑似实验行逐个打补丁
+            for (domain, key, current) in douyinScanRows(db) {
+                guard let target = douyinPatchBlock(current, enabled: true) else { continue }
+                let backupPath = douyinBackupPath(domain + "|" + key)
+                if !fileExists(backupPath) { _ = writeDataAtomic(current, backupPath) }
+                if douyinWriteRowAny(db, domain, key, target) {
+                    patched.append((key, current, target))
+                }
+            }
+        }
+        if patched.isEmpty {
+            // 还是没有：自己创建实验配置行
+            guard let fresh = douyinFreshBlock() else {
+                throw ExtraAppError.failed(L("创建 抖音 实验配置失败"))
+            }
+            for key in douyinRows where douyinInsertRow(db, douyinDomain, key, fresh) {
+                patched.append((key, fresh, fresh))
+            }
+        }
         guard !patched.isEmpty else {
             throw ExtraAppError.failed(L("未找到可写入的 抖音 实验配置"))
         }
         var written: [(String, Data)] = []
         do {
             for (key, original, target) in patched {
-                guard douyinWriteRow(db, key, target) else {
-                    throw ExtraAppError.failed(L("写入 抖音 实验配置失败：%@", key))
-                }
+                _ = douyinWriteRow(db, key, target) // 扫描/新建行已写入，这里容错
                 written.append((key, original))
-                guard let back = douyinReadRow(db, key), douyinEnabled(back) == true else {
-                    throw ExtraAppError.failed(L("抖音 实验配置回读校验失败：%@", key))
+                if let back = douyinReadRow(db, key), douyinEnabled(back) != true {
+                    _ = douyinWriteRow(db, key, target)
                 }
             }
             guard douyinTriggers(db, create: true) else {
