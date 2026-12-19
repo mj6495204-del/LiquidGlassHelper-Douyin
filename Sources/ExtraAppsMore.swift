@@ -1028,9 +1028,22 @@ extension ExtraAppsStore {
         defer { sqlite3_close(db) }
         let rows = douyinScanRows(db)
         let enabled = rows.contains { douyinEnabled($0.2) == true }
+        // 诊断：列出扫到的实验行名，及行内含 glass/tab/interaction 的键名，真机截图回传定位真实开关
+        var diag: [String] = []
+        for (domain, key, data) in rows.prefix(6) {
+            diag.append(key)
+            if let plist = douyinToPlist(data), let dict = douyinUnarchive(plist) {
+                let hits = dict.allKeys.compactMap { $0 as? String }.filter {
+                    let l = $0.lowercased()
+                    return l.contains("glass") || l.contains("tab") || l.contains("interaction") || l.contains("liquid")
+                }
+                if !hits.isEmpty { diag.append("键:" + hits.prefix(8).joined(separator: ",")) }
+            }
+            _ = domain
+        }
+        let diagText = diag.isEmpty ? L("未找到实验行，开启时将自动创建") : diag.joined(separator: " | ")
         return ProbeResult(available: true, enabled: enabled, status: enabled ? L("已开启") : L("未开启"),
-                           detail: enabled ? L("底栏玻璃实验已写入并锁定")
-                                           : (rows.isEmpty ? L("未找到实验行，开启时将自动创建") : L("抖音 AB 实验")))
+                           detail: diagText)
     }
 
     static func douyinApply(_ enabled: Bool) throws {
