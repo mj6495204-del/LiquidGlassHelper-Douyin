@@ -82,7 +82,7 @@ struct ContentView: View {
                     .font(.system(size: 25, weight: .bold, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(L("一键开启微信、QQ 等液态玻璃界面"))
+                Text(L("一键开启微信、QQ 等液态玻璃界面") + " · v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -416,7 +416,8 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.green)
                     .padding(.leading, 46)
-            } else if !app.available && !app.detail.isEmpty {
+            }
+            if !app.detail.isEmpty {
                 Text(app.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
