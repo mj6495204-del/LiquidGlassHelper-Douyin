@@ -49,15 +49,14 @@ jobs:
           ls -lh dist/
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" dist/LiquidGlassHelper-"${VERSION}".ipa \
-            --title "液态玻璃助手 ${VERSION}" \
+          VERSION="1.0.4"
+          gh release create "v1.0.4" --target "$GITHUB_SHA" dist/LiquidGlassHelper-"${VERSION}".ipa \
+            --title "液态玻璃助手抖音版 ${VERSION}" \
             --notes "SideKite / AltStore / SideStore / Sideloadly / LiveContainer 用 IPA。首次启动如提示选择访问文件夹，按引导选一次即可。" \
-            --draft
           shasum -a 256 dist/LiquidGlassHelper-"${VERSION}".ipa
 
       - uses: actions/upload-artifact@v4
